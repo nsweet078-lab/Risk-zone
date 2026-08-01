@@ -1,5 +1,5 @@
-# ============================================
-# main.py - Risk Assessment Dashboard (نسخة مبسطة مع Dijkstra)
+﻿# ============================================
+# الملف الأول: main.py (الخادم الرئيسي والصفحة الرئيسية) - معدل لـ Render
 # ============================================
 import pandas as pd
 import numpy as np
@@ -11,23 +11,14 @@ import urllib.parse
 import socket
 import json
 import warnings
-import importlib
 from data_page import create_database_page
 from algorithms_page import get_algorithms_data, create_algorithms_html
-
-# محاولة استيراد scipy (إذا لم تكن موجودة، استخدم المسار المستقيم)
-try:
-    from scipy.sparse.csgraph import dijkstra
-    from scipy.sparse import csr_matrix
-    SCIPY_AVAILABLE = True
-except ImportError:
-    SCIPY_AVAILABLE = False
-    print("⚠️ scipy غير مثبتة، سيتم استخدام المسار المستقيم بدلاً من Dijkstra")
-
+from risk_areas_page import create_risk_areas_page  # صفحة مناطق الخطر
+import processed_data_page  # صفحة البيانات بعد المعالجة
 warnings.filterwarnings('ignore')
 
 # ============================================
-# Find available port
+# البحث عن منفذ فارغ (للإستخدام المحلي فقط)
 # ============================================
 def find_free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -36,7 +27,7 @@ def find_free_port():
         return s.getsockname()[1]
 
 # ============================================
-# Load data
+# تحميل البيانات
 # ============================================
 DATA_FILE = 'sudan_conflict_data_final.csv'
 df = None
@@ -45,33 +36,33 @@ encodings = ['utf-8-sig', 'utf-8', 'cp1256', 'windows-1256']
 for enc in encodings:
     try:
         df = pd.read_csv(DATA_FILE, encoding=enc)
-        print(f"Loaded {len(df)} events from {DATA_FILE}")
+        print(f"✅ تم تحميل {len(df)} حدث من {DATA_FILE}")
         break
     except:
         continue
 
 if df is None:
-    print("Data file not found!")
+    print("❌ ملف البيانات غير موجود!")
     df = pd.DataFrame()
 
 # ============================================
-# City coordinates
+# قائمة المدن للخريطة
 # ============================================
 cities = {
-    'Khartoum': [15.55, 32.53],
-    'Port Sudan': [19.61, 37.21],
-    'Atbara': [17.66, 33.98],
-    'El Fasher': [13.63, 25.35],
-    'Kassala': [15.45, 36.40],
-    'Wad Madani': [14.40, 33.52],
-    'El Obeid': [13.18, 30.20],
-    'Gedaref': [14.03, 35.38],
-    'Nyala': [12.05, 24.88],
-    'El Geneina': [13.45, 22.44]
+    'الخرطوم': [15.55, 32.53],
+    'بورتسودان': [19.61, 37.21],
+    'عطبرة': [17.66, 33.98],
+    'الفاشر': [13.63, 25.35],
+    'كسلا': [15.45, 36.40],
+    'ود مدني': [14.40, 33.52],
+    'الأبيض': [13.18, 30.20],
+    'قضارف': [14.03, 35.38],
+    'نيالا': [12.05, 24.88],
+    'الجنينة': [13.45, 22.44]
 }
 
 # ============================================
-# Generate route (المسار المستقيم - احتياطي)
+# إنشاء الخريطة
 # ============================================
 def generate_route(start, end, steps=25):
     route = []
@@ -82,96 +73,6 @@ def generate_route(start, end, steps=25):
         route.append([lat, lon])
     return route
 
-# ============================================
-# حساب معامل الخطر
-# ============================================
-def calculate_risk_weight(lat, lon):
-    if df.empty:
-        return 1.0
-    
-    min_dist = float('inf')
-    for _, row in df.iterrows():
-        if 'latitude' in row and 'longitude' in row:
-            try:
-                d = np.sqrt((lat - row['latitude'])**2 + (lon - row['longitude'])**2)
-                if d < min_dist:
-                    min_dist = d
-            except:
-                continue
-    
-    if min_dist < 0.5:
-        return 10.0
-    elif min_dist < 1.0:
-        return 7.0
-    elif min_dist < 2.0:
-        return 4.0
-    else:
-        return 1.0
-
-# ============================================
-# توليد نقاط الشبكة
-# ============================================
-def generate_grid_points():
-    points = []
-    for lat in np.linspace(10, 22, 10):
-        for lon in np.linspace(22, 38, 10):
-            points.append([lat, lon])
-    return points
-
-grid_points = generate_grid_points()
-
-# ============================================
-# Dijkstra للمسار الأقل خطورة (إذا كانت scipy متوفرة)
-# ============================================
-def find_safest_path_dijkstra(start_coords, end_coords):
-    """إيجاد المسار الأقل خطورة باستخدام Dijkstra"""
-    all_points = [start_coords] + grid_points + [end_coords]
-    n = len(all_points)
-    
-    # بناء مصفوفة التكلفة
-    cost_matrix = np.full((n, n), np.inf)
-    
-    for i in range(n):
-        for j in range(i+1, n):
-            dist = np.sqrt((all_points[i][0] - all_points[j][0])**2 + 
-                          (all_points[i][1] - all_points[j][1])**2)
-            
-            if dist < 2.0:  # ربط النقاط القريبة فقط
-                w1 = calculate_risk_weight(all_points[i][0], all_points[i][1])
-                w2 = calculate_risk_weight(all_points[j][0], all_points[j][1])
-                cost = dist * (w1 + w2) / 2
-                cost_matrix[i][j] = cost
-                cost_matrix[j][i] = cost
-    
-    try:
-        dist_matrix = csr_matrix(cost_matrix)
-        dist_matrix.data = np.nan_to_num(dist_matrix.data, nan=np.inf, posinf=np.inf)
-        
-        dist, predecessors = dijkstra(
-            dist_matrix, 
-            directed=False, 
-            indices=0, 
-            return_predecessors=True
-        )
-        
-        path = []
-        current = n - 1
-        while current != -9999 and current != 0:
-            path.append(current)
-            current = predecessors[current]
-        path.append(0)
-        path.reverse()
-        
-        route_coords = [all_points[i] for i in path]
-        return route_coords, dist[n-1]
-        
-    except Exception as e:
-        print(f"Dijkstra error: {e}")
-        return None, None
-
-# ============================================
-# Create map
-# ============================================
 def create_map(start_city, end_city):
     start_coords = cities[start_city]
     end_coords = cities[end_city]
@@ -179,108 +80,89 @@ def create_map(start_city, end_city):
     center_lat = (start_coords[0] + end_coords[0]) / 2
     center_lon = (start_coords[1] + end_coords[1]) / 2
     
+    route = generate_route(start_coords, end_coords)
+    
     m = folium.Map(
         location=[center_lat, center_lon],
         zoom_start=6,
         tiles='OpenStreetMap'
     )
     
-    # ===== حساب المسار =====
-    route_points = None
-    total_cost = None
-    route_color = '#e74c3c'
-    route_label = '📏 مسار مستقيم (افتراضي)'
-    
-    if SCIPY_AVAILABLE:
-        try:
-            route_points, total_cost = find_safest_path_dijkstra(start_coords, end_coords)
-            if route_points and len(route_points) > 1:
-                route_color = '#2ecc71'
-                route_label = f'🛡️ المسار الأقل خطورة (Dijkstra) - التكلفة: {total_cost:.2f}'
-            else:
-                route_points = generate_route(start_coords, end_coords)
-                route_label = '📏 مسار مستقيم (Dijkstra فشل)'
-        except:
-            route_points = generate_route(start_coords, end_coords)
-            route_label = '📏 مسار مستقيم (خطأ في Dijkstra)'
-    else:
-        route_points = generate_route(start_coords, end_coords)
-        route_label = '📏 مسار مستقيم (scipy غير مثبتة)'
-    
-    # رسم المسار
     folium.PolyLine(
-        locations=route_points,
-        color=route_color,
+        locations=route,
+        color='red',
         weight=6,
         opacity=1.0,
-        tooltip=route_label
+        tooltip=f"{start_city} → {end_city}"
     ).add_to(m)
     
-    # نقاط المسار
-    for i, point in enumerate(route_points):
-        if i % 3 == 0:
+    for i, point in enumerate(route):
+        if i % 2 == 0:
             folium.CircleMarker(
                 location=point,
-                radius=2,
-                color=route_color,
-                fill=True,
-                fill_color=route_color
+                radius=3,
+                color='red',
+                fill=True
             ).add_to(m)
     
-    # نقاط البداية والنهاية
     folium.Marker(
         location=start_coords,
-        popup=f"🚀 {start_city} (البداية)",
+        popup=f"🚀 {start_city}",
         icon=folium.Icon(color='green')
     ).add_to(m)
     
     folium.Marker(
         location=end_coords,
-        popup=f"🎯 {end_city} (الوصول)",
+        popup=f"🎯 {end_city}",
         icon=folium.Icon(color='red')
     ).add_to(m)
     
-    # عرض نقاط الخطر
     for _, row in df.iterrows():
         if 'risk_level' in row:
             if row['risk_level'] == 'High':
                 color = '#e74c3c'
                 radius = 5000
-                label = '🔴 High Risk'
+                label = '🔴 خطر مرتفع'
             elif row['risk_level'] == 'Medium':
                 color = '#f39c12'
                 radius = 3500
-                label = '🟠 Medium Risk'
+                label = '🟠 خطر متوسط'
             else:
                 color = '#2ecc71'
                 radius = 1500
-                label = '🟢 Low Risk'
+                label = '🟢 خطر منخفض'
         else:
             color = '#2ecc71'
             radius = 1500
-            label = '🟢 Low Risk'
+            label = '🟢 خطر منخفض'
+        
+        popup_html = f"""
+        <div dir="rtl" style="font-family: 'Segoe UI', sans-serif; padding: 8px;">
+            <h3 style="color:{color}; margin:0 0 8px 0;">{label}</h3>
+            <b>الحدث:</b> {row.get('event_type', 'غير معروف')}<br>
+            <b>الوفيات:</b> {row.get('fatalities', 0)}<br>
+            <b>المخاطر:</b> {row.get('risk_score', 0)}/30<br>
+        </div>
+        """
         
         if 'latitude' in row and 'longitude' in row:
-            try:
-                folium.Circle(
-                    location=[row['latitude'], row['longitude']],
-                    radius=radius,
-                    color=color,
-                    fill=True,
-                    fill_color=color,
-                    fill_opacity=0.3,
-                    popup=f"<b>{label}</b><br>{row.get('event_type', 'Unknown')}<br>Fatalities: {row.get('fatalities', 0)}"
-                ).add_to(m)
-            except:
-                continue
+            folium.Circle(
+                location=[row['latitude'], row['longitude']],
+                radius=radius,
+                color=color,
+                fill=True,
+                fill_color=color,
+                fill_opacity=0.3,
+                popup=folium.Popup(popup_html, max_width=280)
+            ).add_to(m)
     
-    return m, route_label
+    return m
 
 # ============================================
-# Create main page
+# إنشاء الصفحة الرئيسية
 # ============================================
 def create_main_page(start_city, end_city):
-    m, route_label = create_map(start_city, end_city)
+    m = create_map(start_city, end_city)
     m.save("map_dump.html")
     
     with open("map_dump.html", "r", encoding="utf-8") as f:
@@ -289,83 +171,127 @@ def create_main_page(start_city, end_city):
     city_options = ''.join([f'<option value="{city}" {"selected" if city == start_city else ""}>{city}</option>' for city in cities.keys()])
     city_options_end = ''.join([f'<option value="{city}" {"selected" if city == end_city else ""}>{city}</option>' for city in cities.keys()])
     
+    total_events = len(df)
+    total_fatalities = df['fatalities'].sum() if 'fatalities' in df.columns else 0
+    
+    # الحصول على بيانات الخوارزميات
+    algo_data = get_algorithms_data(df)
+    
     html_content = f"""
     <!DOCTYPE html>
-    <html lang="en" dir="ltr">
+    <html lang="ar" dir="rtl">
     <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Risk Assessment Dashboard - Sudan</title>
-        <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+        <title>نموذج تقييم المخاطر - السودان</title>
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
         <style>
             * {{ margin:0; padding:0; box-sizing:border-box; }}
-            body {{ font-family:'Inter','Segoe UI',sans-serif; background:linear-gradient(135deg,#f5f7fa 0%,#e9edf5 100%); min-height:100vh; padding:24px; }}
-            .dashboard {{ max-width:1440px; margin:0 auto; }}
-            .header {{ background:rgba(255,255,255,0.85); backdrop-filter:blur(20px); border-radius:20px; padding:24px 32px; margin-bottom:24px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; border:1px solid rgba(255,255,255,0.3); }}
-            .header-title h1 {{ font-size:22px; font-weight:700; color:#1a1a2e; background:linear-gradient(135deg,#2c3e50 0%,#e74c3c 100%); -webkit-background-clip:text; -webkit-text-fill-color:transparent; }}
-            .header-title p {{ font-size:13px; color:#6b7280; }}
-            .header-actions {{ display:flex; gap:12px; flex-wrap:wrap; }}
-            .btn {{ padding:10px 24px; border:none; border-radius:12px; font-size:14px; font-weight:600; cursor:pointer; transition:all 0.25s ease; text-decoration:none; display:inline-flex; align-items:center; gap:8px; font-family:'Inter',sans-serif; }}
-            .btn-primary {{ background:linear-gradient(135deg,#3498db,#2980b9); color:white; }}
-            .btn-primary:hover {{ transform:translateY(-2px); box-shadow:0 8px 24px rgba(52,152,219,0.4); }}
-            .btn-secondary {{ background:linear-gradient(135deg,#9b59b6,#8e44ad); color:white; }}
-            .btn-secondary:hover {{ transform:translateY(-2px); box-shadow:0 8px 24px rgba(155,89,182,0.4); }}
-            .btn-danger {{ background:linear-gradient(135deg,#e74c3c,#c0392b); color:white; }}
-            .btn-danger:hover {{ transform:translateY(-2px); box-shadow:0 8px 24px rgba(231,76,60,0.4); }}
-            .btn-purple {{ background:linear-gradient(135deg,#8e44ad,#6c3483); color:white; }}
-            .btn-purple:hover {{ transform:translateY(-2px); box-shadow:0 8px 24px rgba(142,68,173,0.4); }}
-            .btn-success {{ background:linear-gradient(135deg,#2ecc71,#27ae60); color:white; }}
-            .btn-success:hover {{ transform:translateY(-2px); box-shadow:0 8px 24px rgba(46,204,113,0.4); }}
-            .map-wrapper {{ background:white; border-radius:20px; overflow:hidden; height:70vh; position:relative; border:1px solid rgba(255,255,255,0.2); }}
-            .map-wrapper iframe {{ width:100%; height:100%; border:none; }}
-            .controls-overlay {{ position:absolute; top:20px; left:50%; transform:translateX(-50%); background:rgba(255,255,255,0.92); backdrop-filter:blur(16px); border-radius:16px; padding:16px 24px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; z-index:1000; min-width:60%; justify-content:center; border:1px solid rgba(255,255,255,0.3); }}
-            .controls-overlay select {{ padding:8px 16px; border-radius:10px; border:1.5px solid #e5e7eb; font-size:13px; font-weight:500; background:white; min-width:140px; font-family:'Inter',sans-serif; }}
-            .controls-overlay select:focus {{ outline:none; border-color:#3498db; }}
-            .controls-overlay .btn {{ padding:8px 20px; font-size:13px; }}
-            .route-label {{ font-weight:600; font-size:13px; color:#1a1a2e; padding:4px 16px; background:rgba(46,204,113,0.15); border-radius:8px; border:1px solid rgba(46,204,113,0.2); }}
-            .divider {{ width:1px; height:28px; background:#e5e7eb; }}
-            .legend {{ position:absolute; bottom:24px; right:24px; background:rgba(255,255,255,0.92); border-radius:12px; padding:14px 18px; z-index:1000; border:1px solid rgba(255,255,255,0.2); }}
-            .legend-item {{ display:flex; align-items:center; gap:8px; font-size:12px; font-weight:500; color:#1a1a2e; padding:3px 0; }}
-            .legend-color {{ width:20px; height:10px; border-radius:4px; }}
-            @media (max-width:900px) {{ .header {{ flex-direction:column; }} .header-actions {{ justify-content:center; }} .controls-overlay {{ min-width:90%; flex-direction:column; }} .controls-overlay select {{ width:100%; }} .divider {{ display:none; }} }}
-            @media (max-width:480px) {{ body {{ padding:12px; }} .header-title h1 {{ font-size:18px; }} .btn {{ padding:8px 16px; font-size:12px; }} .controls-overlay select {{ font-size:12px; padding:6px 12px; }} .map-wrapper {{ height:50vh; }} }}
+            body {{ font-family:'Segoe UI',Tahoma,sans-serif; background:#f0f2f5; padding:15px; }}
+            .container {{ display:flex; flex-direction:row; gap:15px; height:95vh; }}
+            .sidebar {{ width:48%; background:white; padding:22px; border-radius:12px; box-shadow:0 2px 10px rgba(0,0,0,0.1); overflow-y:auto; }}
+            .map-container {{ width:52%; background:white; border-radius:12px; box-shadow:0 2px 10px rgba(0,0,0,0.1); overflow:hidden; }}
+            .map-container iframe {{ width:100%; height:100%; border:none; }}
+            
+            h1 {{ color:#2c3e50; font-size:26px; border-bottom:3px solid #e74c3c; padding-bottom:12px; }}
+            h2 {{ color:#2c3e50; font-size:18px; margin-top:15px; margin-bottom:10px; border-right:4px solid #e74c3c; padding-right:8px; }}
+            
+            .btn-database {{ display:block; background:#3498db; color:white; padding:14px 20px; border:none; border-radius:8px; font-size:16px; font-weight:bold; cursor:pointer; width:100%; margin:10px 0; text-align:center; text-decoration:none; }}
+            .btn-database:hover {{ background:#2980b9; }}
+            
+            .btn-algorithms {{ display:block; background:#9b59b6; color:white; padding:14px 20px; border:none; border-radius:8px; font-size:16px; font-weight:bold; cursor:pointer; width:100%; margin:10px 0; text-align:center; text-decoration:none; }}
+            .btn-algorithms:hover {{ background:#8e44ad; }}
+            
+            .btn-risk-areas {{ display:block; background:#e74c3c; color:white; padding:14px 20px; border:none; border-radius:8px; font-size:16px; font-weight:bold; cursor:pointer; width:100%; margin:10px 0; text-align:center; text-decoration:none; }}
+            .btn-risk-areas:hover {{ background:#c0392b; }}
+            
+            .btn-processed-data {{ display:block; background:#2ecc71; color:white; padding:14px 20px; border:none; border-radius:8px; font-size:16px; font-weight:bold; cursor:pointer; width:100%; margin:10px 0; text-align:center; text-decoration:none; }}
+            .btn-processed-data:hover {{ background:#27ae60; }}
+              
+            .btn-grid {{ display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:10px 0; }}
+            
+            .metric-box {{ background:linear-gradient(135deg,#fde8e8,#fdd5d5); border-right:5px solid #e74c3c; padding:20px; border-radius:8px; margin-bottom:12px; }}
+            .metric-title {{ font-size:15px; color:#7f8c8d; }}
+            .metric-value {{ font-size:34px; font-weight:bold; color:#2c3e50; }}
+            
+            .selector {{ background:#f8f9fa; padding:18px; border-radius:8px; margin:10px 0; }}
+            .selector label {{ display:block; font-weight:bold; margin-top:8px; font-size:15px; }}
+            .selector select {{ padding:10px 14px; font-size:15px; border-radius:6px; border:1px solid #ddd; width:100%; margin:5px 0; }}
+            .selector button {{ background:#e74c3c; color:white; padding:12px 20px; border:none; border-radius:6px; font-size:16px; cursor:pointer; width:100%; margin-top:10px; font-weight:bold; }}
+            .selector button:hover {{ background:#c0392b; }}
+            
+            .route-info {{ background:#fff9e6; border-right:5px solid #e74c3c; padding:14px; border-radius:6px; margin:10px 0; font-size:18px; font-weight:bold; text-align:center; }}
+            
+            .data-stats {{ display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin:12px 0; }}
+            .stat-card {{ background:#f8f9fa; padding:14px; border-radius:6px; text-align:center; }}
+            .stat-number {{ font-size:28px; font-weight:bold; }}
+            .stat-label {{ font-size:14px; color:#7f8c8d; }}
+            
+            .legend {{ display:flex; flex-wrap:wrap; gap:12px; padding:14px; background:#f8f9fa; border-radius:8px; margin:10px 0; }}
+            .legend-item {{ display:flex; align-items:center; gap:6px; font-size:14px; }}
+            .legend-color {{ width:24px; height:14px; border-radius:3px; }}
+            
+            .info-card {{ background:#fff9e6; border-right:5px solid #f1c40f; padding:14px; border-radius:6px; margin-bottom:10px; font-size:15px; }}
+            
+            @media (max-width:768px) {{ .container {{ flex-direction:column; height:auto; }} .sidebar {{ width:100%; }} .map-container {{ width:100%; height:400px; }} .btn-grid {{ grid-template-columns:1fr; }} }}
         </style>
     </head>
     <body>
-        <div class="dashboard">
-            <header class="header">
-                <div class="header-title">
-                    <h1>Geospatial Risk Assessment · Sudan</h1>
-                    <p>Data-driven conflict zone analysis</p>
+        <div class="container">
+            <div class="sidebar">
+                <h1>🛡️ نموذج تقييم المخاطر</h1>
+                <h1 style="font-size:18px; border-bottom:none; color:#7f8c8d;">السودان</h1>
+                
+                <a href="/database" class="btn-database"><i class="fas fa-database"></i> 📊 قاعدة بيانات الأحداث</a>
+                <a href="/algorithms" class="btn-algorithms"><i class="fas fa-robot"></i> 🤖 الخوارزميات</a>
+                
+                <!-- الأزرار الجديدة -->
+                <div class="btn-grid">
+                    <a href="/risk-areas" class="btn-risk-areas"><i class="fas fa-exclamation-triangle"></i> 🗺️ مناطق الخطر</a>
+                    <a href="/processed-data" class="btn-processed-data"><i class="fas fa-cogs"></i> ⚙️ البيانات بعد المعالجة</a>
                 </div>
-                <div class="header-actions">
-                    <a href="/database" class="btn btn-primary"><i class="fas fa-database"></i> Database</a>
-                    <a href="/processed_data" class="btn btn-secondary"><i class="fas fa-cogs"></i> Processed Data</a>
-                    <a href="/risk_zones" class="btn btn-danger"><i class="fas fa-exclamation-triangle"></i> Risk Zones</a>
-                    <a href="/algorithms" class="btn btn-purple"><i class="fas fa-robot"></i> Algorithms</a>
-                </div>
-            </header>
-            <div class="map-wrapper">
-                <iframe srcdoc='{map_html.replace("'", "&#39;")}'></iframe>
-                <div class="controls-overlay">
-                    <form method="GET" action="" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; justify-content:center;">
+                
+                <div class="selector">
+                    <h2>🗺️ اختيار المسار</h2>
+                    <form method="GET" action="">
+                        <label>المدينة الأولى (الانطلاق):</label>
                         <select name="start_city">{city_options}</select>
-                        <span style="color:#6b7280;">to</span>
+                        <label>المدينة الثانية (الوصول):</label>
                         <select name="end_city">{city_options_end}</select>
-                        <button type="submit" class="btn btn-success"><i class="fas fa-route"></i> Find Safest Route</button>
+                        <button type="submit"><i class="fas fa-route"></i> عرض المسار</button>
                     </form>
-                    <div class="divider"></div>
-                    <span class="route-label">{start_city} → {end_city}<br><span style="font-weight:400;font-size:11px;">{route_label}</span></span>
                 </div>
+                
+                <div class="route-info">🛣️ {start_city} → {end_city}</div>
+                
+                <h2>📊 إحصائيات البيانات</h2>
+                <div class="data-stats">
+                    <div class="stat-card"><div class="stat-number" style="color:#2ecc71;">{total_events}</div><div class="stat-label">إجمالي الأحداث</div></div>
+                    <div class="stat-card"><div class="stat-number" style="color:#e74c3c;">{total_fatalities}</div><div class="stat-label">إجمالي الوفيات</div></div>
+                    <div class="stat-card"><div class="stat-number" style="color:#f39c12;">{len(df[df['risk_level'] == 'High']) if 'risk_level' in df.columns else 0}</div><div class="stat-label">خطورة عالية</div></div>
+                </div>
+                
+                <div class="metric-box">
+                    <div class="metric-title">🏆 أفضل خوارزمية</div>
+                    <div class="metric-value">{algo_data['best_name'] if algo_data else 'غير محدد'}</div>
+                </div>
+                
+                <div class="info-card">
+                    <b>🔴 عالي:</b> {len(df[df['risk_level'] == 'High']) if 'risk_level' in df.columns else 0} | 
+                    <b>🟠 متوسط:</b> {len(df[df['risk_level'] == 'Medium']) if 'risk_level' in df.columns else 0} | 
+                    <b>🟢 منخفض:</b> {len(df[df['risk_level'] == 'Low']) if 'risk_level' in df.columns else 0}
+                </div>
+                
                 <div class="legend">
-                    <div class="legend-item"><span class="legend-color" style="background:#2ecc71;"></span> Safest Route</div>
-                    <div class="legend-item"><span class="legend-color" style="background:#2ecc71;"></span> Origin</div>
-                    <div class="legend-item"><span class="legend-color" style="background:#e74c3c;"></span> Destination</div>
-                    <div class="legend-item"><span class="legend-color" style="background:#e74c3c; opacity:0.5;"></span> High Risk</div>
-                    <div class="legend-item"><span class="legend-color" style="background:#f39c12; opacity:0.5;"></span> Medium Risk</div>
-                    <div class="legend-item"><span class="legend-color" style="background:#2ecc71; opacity:0.5;"></span> Low Risk</div>
+                    <div class="legend-item"><span class="legend-color" style="background:#e74c3c;"></span> المسار</div>
+                    <div class="legend-item"><span class="legend-color" style="background:#2ecc71;"></span> البداية</div>
+                    <div class="legend-item"><span class="legend-color" style="background:#e74c3c;"></span> الوصول</div>
+                    <div class="legend-item"><span class="legend-color" style="background:#e74c3c; opacity:0.5;"></span> خطر مرتفع</div>
+                    <div class="legend-item"><span class="legend-color" style="background:#f39c12; opacity:0.5;"></span> خطر متوسط</div>
+                    <div class="legend-item"><span class="legend-color" style="background:#2ecc71; opacity:0.5;"></span> خطر منخفض</div>
                 </div>
+            </div>
+            <div class="map-container">
+                <iframe srcdoc='{map_html.replace("'", "&#39;")}'></iframe>
             </div>
         </div>
     </body>
@@ -375,7 +301,7 @@ def create_main_page(start_city, end_city):
     return html_content
 
 # ============================================
-# HTTP Server
+# خادم HTTP
 # ============================================
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -383,30 +309,6 @@ class Handler(BaseHTTPRequestHandler):
         
         if parsed.path == '/database':
             html = create_database_page(df, DATA_FILE)
-            self.send_response(200)
-            self.send_header('Content-type', 'text/html; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(html.encode('utf-8'))
-            return
-        
-        if parsed.path == '/processed_data':
-            try:
-                from processed_data_page import create_processed_data_page
-                html = create_processed_data_page(df)
-            except:
-                html = "<h1>Processed Data - Coming Soon</h1><a href='/'>Back</a>"
-            self.send_response(200)
-            self.send_header('Content-type', 'text/html; charset=utf-8')
-            self.end_headers()
-            self.wfile.write(html.encode('utf-8'))
-            return
-        
-        if parsed.path == '/risk_zones':
-            try:
-                risk_module = importlib.import_module('risk_areas_page')
-                html = risk_module.create_risk_areas_page(df)
-            except Exception as e:
-                html = f"<h1>Error: {e}</h1><a href='/'>Back</a>"
             self.send_response(200)
             self.send_header('Content-type', 'text/html; charset=utf-8')
             self.end_headers()
@@ -421,14 +323,31 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(html.encode('utf-8'))
             return
         
+        # الصفحات الجديدة
+        if parsed.path == '/risk-areas':
+            html = create_risk_areas_page(df)
+            self.send_response(200)
+            self.send_header('Content-type', 'text/html; charset=utf-8')
+            self.end_headers()
+            self.wfile.write(html.encode('utf-8'))
+            return
+        
+        if parsed.path == '/processed-data':
+            html = processed_data_page.create_processed_data_page(df)
+            self.send_response(200)
+            self.send_header('Content-type', 'text/html; charset=utf-8')
+            self.end_headers()
+            self.wfile.write(html.encode('utf-8'))
+            return
+        
         params = urllib.parse.parse_qs(parsed.query)
-        start_city = params.get('start_city', ['Khartoum'])[0]
-        end_city = params.get('end_city', ['El Fasher'])[0]
+        start_city = params.get('start_city', ['الخرطوم'])[0]
+        end_city = params.get('end_city', ['الفاشر'])[0]
         
         if start_city not in cities:
-            start_city = 'Khartoum'
+            start_city = 'الخرطوم'
         if end_city not in cities:
-            end_city = 'El Fasher'
+            end_city = 'الفاشر'
         
         html = create_main_page(start_city, end_city)
         self.send_response(200)
@@ -442,12 +361,23 @@ class Handler(BaseHTTPRequestHandler):
                 content_length = int(self.headers['Content-Length'])
                 post_data = self.rfile.read(content_length)
                 data = json.loads(post_data)
-                new_df = pd.DataFrame(data.get('data', []))
+                
+                save_data = data.get('data', [])
+                save_columns = data.get('columns', [])
+                save_dropped = data.get('droppedColumns', [])
+                
+                new_df = pd.DataFrame(save_data)
                 new_df.to_csv(DATA_FILE, index=False, encoding='utf-8-sig')
+                
                 globals()['df'] = new_df
+                globals()['dropped_columns'] = save_dropped
+                
                 self.send_response(200)
+                self.send_header('Content-type', 'application/json')
                 self.end_headers()
                 self.wfile.write(json.dumps({'success': True}).encode('utf-8'))
+                print(f"✅ تم حفظ {len(new_df)} سجل للأبد")
+                
             except Exception as e:
                 self.send_response(500)
                 self.end_headers()
@@ -457,16 +387,27 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 # ============================================
-# Run server
+# تشغيل الخادم (معدل لـ Render)
 # ============================================
 def run_server():
-    port = find_free_port()
-    server = HTTPServer(('localhost', port), Handler)
-    print(f"\nServer running at: http://localhost:{port}")
-    print("Geospatial Risk Assessment Dashboard")
-    print("Press Ctrl+C to stop")
-    webbrowser.open(f'http://localhost:{port}')
-    server.serve_forever()
+    # استخدام المنفذ من متغير البيئة PORT (مهم لـ Render)
+    port = int(os.environ.get('PORT', 8000))
+    server = HTTPServer(('0.0.0.0', port), Handler)
+    print(f"\n🌐 الخادم يعمل على: http://0.0.0.0:{port}")
+    print("📊 الصفحة الرئيسية مع الخريطة")
+    print("📋 قاعدة البيانات تحفظ التغييرات للأبد")
+    print("🗺️ مناطق الخطر - صفحة جديدة")
+    print("⚙️ البيانات بعد المعالجة - صفحة جديدة")
+    print("🔴 اضغط Ctrl+C لإيقاف الخادم")
+    
+    # لا تفتح المتصفح تلقائياً في Render
+    # webbrowser.open(f'http://localhost:{port}')
+    
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n🛑 تم إيقاف الخادم")
+        server.shutdown()
 
 if __name__ == "__main__":
     run_server()
