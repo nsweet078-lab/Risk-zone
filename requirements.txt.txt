@@ -1,0 +1,6 @@
+﻿pandas
+numpy
+folium
+requests
+polyline
+geopy
